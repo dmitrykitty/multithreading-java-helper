@@ -120,6 +120,15 @@ public class ThreadBasics {
         thread.join();
     }
 
+    private static void daemonDemo() {
+        Thread thread = new Thread(() -> System.out.println("I'm daemon thread: " + Thread.currentThread().getName()));
+        thread.setDaemon(true);
+
+        //will be finished as last after all worker threads and main thread
+        //no join needed
+        thread.start();
+    }
+
     static void main() {
         threadTest();
         System.out.println("=======================");
@@ -129,6 +138,9 @@ public class ThreadBasics {
         } catch (InterruptedException _) {
             throw new RuntimeException();
         }
+
+        System.out.println("=======================");
+        daemonDemo();
     }
 }
 
