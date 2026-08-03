@@ -1,7 +1,7 @@
 package com.dnikitin.tasks;
 
 import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.Objects;
 import java.util.Queue;
 
 public class BackgroundProcessWorker {
@@ -10,7 +10,6 @@ public class BackgroundProcessWorker {
     }
 
     class BackgroundProcessor implements AutoCloseable {
-        private static final short MAX_TASKS = 256;
         private State state = State.NEW;
         private final Queue<Runnable> tasks = new ArrayDeque<>();
         private final Object lock = new Object();
@@ -23,60 +22,82 @@ public class BackgroundProcessWorker {
                 }
                 state = State.RUNNING;
                 worker = new Thread(this::runLoop);
+                //it does not block lock for a long time because the worker thread is responsible for running runLoop()
                 worker.start();
             }
         }
 
         public void submit(Runnable task) {
-            try {
-                synchronized (lock) {
-                    if(state.equals(State.NEW) || state.equals(State.CLOSED)) {
-                        throw new IllegalStateException("Worker wasn't started yet or already finished");
-                    }
-                    while (tasks.size() >= MAX_TASKS && state.equals(State.RUNNING)) {
-                        lock.wait();
-                    }
-                    if(state != State.RUNNING) {
-                        throw new IllegalStateException();
-                    }
-                    tasks.add(task);
-                    lock.notifyAll();
+            Objects.requireNonNull(task, "Task must not be null");
+            synchronized (lock) {
+                if (state != State.RUNNING) {
+                    throw new IllegalStateException("Worker wasn't started yet or already finished");
                 }
-            } catch (InterruptedException e) {
-                //...
+                tasks.add(task);
+                lock.notifyAll();
             }
         }
 
         @Override
         public void close() {
-            worker.interrupt();
+            synchronized (lock) {
+                if (state == State.NEW) {
+                    state = State.CLOSED;
+                    return;
+                }
+
+                state = State.CLOSED;
+            }
+
+            if(worker != null) {
+                worker.interrupt();
+
+                boolean isInterrupted = false;
+                boolean isFinished = false;
+
+                while (!isFinished) {
+                    try {
+                        worker.join();
+                        isFinished = true;
+                    } catch (InterruptedException e) {
+                        isInterrupted = true;
+                    }
+                }
+
+                if (isInterrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
 
-        //WORKER LOOP
+        //WORKER THREAD
         private void runLoop() {
             Runnable task;
             try {
                 while (true) {
                     synchronized (lock) {
-                        while (tasks.isEmpty() && !Thread.currentThread().isInterrupted()) {
+                        while (tasks.isEmpty() && state == State.RUNNING) {
                             lock.wait();
                         }
 
-                        if (Thread.currentThread().isInterrupted()) {
+                        if (state == State.CLOSED) {
+                            System.out.println("Processor is closed, worker is stopping");
                             return;
                         }
 
                         task = tasks.remove();
-                        lock.notifyAll();
                     }
-                    task.run();
+
+                    //exception from task should't kill worker
+                    try {
+                        task.run();
+                    } catch (RuntimeException e) {
+                        System.err.println("Task failed: " + e.getMessage());
+                    }
                 }
             } catch (InterruptedException e) {
                 System.out.println("Was interrupted during waiting for a task");
-                //to set interrupt state to true
                 Thread.currentThread().interrupt();
-            } finally {
-                state = State.CLOSED;
             }
         }
     }
